@@ -18,7 +18,9 @@ via the environment. They verify:
       on a non-empty database (for testing).
 """
 
+import asyncio
 import os
+import sqlite3
 import shutil
 import tempfile
 
@@ -65,6 +67,62 @@ async def temp_db_path():
         yield db_path
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_mixed_case_memories_table_refuses_hash_fallback(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        await storage.initialize()
+        assert storage.conn is not None
+        with storage.conn:
+            storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+            # SQLite needs an intermediate name for a case-only rename.
+            storage.conn.execute("ALTER TABLE memories RENAME TO intermediate")
+            storage.conn.execute("ALTER TABLE intermediate RENAME TO Memories")
+            storage.conn.execute(
+                "INSERT INTO memories(content, content_hash) VALUES ('existing', 'existing')"
+            )
+    finally:
+        await storage.close()
+
+    reopened = SqliteVecMemoryStorage(temp_db_path)
+    try:
+        with pytest.raises(RuntimeError, match="1 memories and 0 embedding rows"):
+            await reopened.initialize()
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_event_loop_can_release_writer_during_hash_guard(monkeypatch, temp_db_path):
+    _disable_ml_backends(monkeypatch)
+    monkeypatch.delenv("MCP_MEMORY_ALLOW_HASH_EMBEDDINGS", raising=False)
+    storage = SqliteVecMemoryStorage(temp_db_path)
+    writer = sqlite3.connect(temp_db_path)
+    loop = asyncio.get_running_loop()
+    try:
+        await storage.initialize()
+        assert storage.conn is not None
+        with storage.conn:
+            storage.conn.execute("DELETE FROM metadata WHERE key = 'hash_fallback'")
+        storage.conn.execute("PRAGMA busy_timeout = 1500")
+        writer.execute("BEGIN IMMEDIATE")
+
+        def release_on_lock_attempt(statement):
+            if statement == "BEGIN IMMEDIATE":
+                loop.call_soon_threadsafe(writer.rollback)
+
+        storage.conn.set_trace_callback(release_on_lock_attempt)
+        await storage._initialize_hash_embedding_fallback()
+        assert not writer.in_transaction
+    finally:
+        if storage.conn:
+            storage.conn.set_trace_callback(None)
+        await storage.close()
+        writer.close()
 
 
 @pytest.mark.asyncio

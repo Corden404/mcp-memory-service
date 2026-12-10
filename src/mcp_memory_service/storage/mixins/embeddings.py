@@ -419,7 +419,8 @@ class EmbeddingsMixin:
         for table in ("memories", "memory_embeddings"):
             count = 0
             if self.conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE",
+                (table,),
             ).fetchone():
                 count = self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             counts.append(count)
@@ -499,10 +500,8 @@ class EmbeddingsMixin:
 
     async def _initialize_hash_embedding_fallback(self):
         """Initialize hash embedding model, matching existing DB dimension if possible."""
-        # Guard: never silently poison a database that already holds real memories.
-        # Called synchronously (a quick COUNT read) — initialization is single-threaded,
-        # and this raises RuntimeError when the fallback is refused.
-        self._hash_fallback_allowed()
+        # The provenance check can wait for a SQLite writer before it records the marker.
+        await self._run_in_thread(self._hash_fallback_allowed)
 
         existing_dim = await self._run_in_thread(self._get_existing_db_embedding_dimension)
         if existing_dim and existing_dim != self.embedding_dimension:
