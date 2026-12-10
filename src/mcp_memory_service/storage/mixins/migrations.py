@@ -362,7 +362,7 @@ class MigrationsMixin:
 
                     await self._run_in_thread(self._ensure_fts5_initialized)
 
-                    await self._initialize_embedding_model()
+                    await self._initialize_database_embedding_model()
                     # Guard (#143): fail loudly if the loaded model's dimension does not
                     # match the existing vec0 table. Without this, the mismatch first
                     # surfaces as a hard INSERT error far from its cause (it reads as data
@@ -452,7 +452,7 @@ class MigrationsMixin:
             except Exception as e:
                 logger.warning("Migration check for deleted_at (non-fatal): %s", _sanitize_log_value(e))
 
-            await self._initialize_embedding_model()
+            await self._initialize_database_embedding_model()
 
             try:
                 def _check_distance_migration():
